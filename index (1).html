@@ -1,0 +1,341 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#101010">
+  <title>Conexão P2P — Câmera e Áudio</title>
+  <!-- PeerJS: biblioteca de sinalização WebRTC -->
+  <script src="https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js"></script>
+  <style>
+    :root { color-scheme: dark; --bg:#101010; --panel:#1b1b1b; --green:#00e676; --muted:#aaa; --red:#ff5252; }
+    * { box-sizing:border-box; }
+    body { margin:0; padding:18px; min-height:100vh; background:var(--bg); color:#fff;
+      font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif; display:flex; flex-direction:column; align-items:center; }
+    h1 { color:var(--green); font-size:1.35rem; margin:8px 0 6px; text-align:center; }
+    .subtitle { color:var(--muted); text-align:center; font-size:.9rem; margin-bottom:16px; }
+    #status { width:100%; max-width:520px; text-align:center; padding:11px; margin-bottom:14px;
+      border:1px solid #333; border-radius:10px; color:#ddd; background:#181818; font-size:.9rem; }
+    .card,.videos { width:100%; max-width:520px; }
+    .card { background:var(--panel); padding:16px; border-radius:13px; margin-bottom:14px;
+      border:1px solid #2c2c2c; box-shadow:0 4px 14px #0005; }
+    label { display:block; color:#bbb; font-size:.9rem; margin-bottom:8px; }
+    .line { display:flex; gap:8px; }
+    input { min-width:0; flex:1; padding:12px; border:1px solid #444; border-radius:8px;
+      background:#292929; color:#fff; font-size:1rem; }
+    button { border:0; border-radius:8px; padding:12px 14px; font-weight:700; font-size:.94rem; cursor:pointer; }
+    button:disabled { opacity:.45; cursor:not-allowed; }
+    .copy { background:#383838; color:#fff; }
+    .primary { background:var(--green); color:#06140b; width:100%; margin-top:10px; }
+    .secondary { background:#286be6; color:white; width:100%; margin-top:9px; }
+    .danger { background:#b3261e; color:white; width:100%; margin-top:9px; }
+    .accept { background:var(--green); color:#06140b; flex:1; }
+    .reject { background:#444; color:#fff; flex:1; }
+    .hint { color:var(--muted); font-size:.82rem; line-height:1.45; margin-top:9px; }
+    #incoming { display:none; border:1px solid #806b22; }
+    .videos { display:grid; gap:12px; }
+    .video-wrap { position:relative; aspect-ratio:16/9; background:#000; border:1px solid #333;
+      border-radius:12px; overflow:hidden; }
+    video { width:100%; height:100%; object-fit:contain; }
+    .tag { position:absolute; top:9px; left:9px; background:#000b; padding:5px 8px; border-radius:6px; font-size:.8rem; }
+    .foot { max-width:520px; color:#888; font-size:.78rem; line-height:1.5; margin:16px 0 6px; }
+    @media (min-width:700px) { .videos { grid-template-columns:1fr 1fr; } }
+  </style>
+</head>
+<body>
+  <h1>Conexão Câmera &amp; Microfone</h1>
+  <p class="subtitle">Conexão direta entre dois aparelhos via WebRTC</p>
+  <div id="status" role="status" aria-live="polite">Preparando...</div>
+
+  <section class="card">
+    <label for="my-id">Seu ID de conexão</label>
+    <div class="line">
+      <input id="my-id" type="text" readonly placeholder="Gerando ID...">
+      <button class="copy" id="copy-btn" type="button">Copiar</button>
+    </div>
+    <button class="secondary" id="camera-btn" type="button">Alternar câmera (frontal / traseira)</button>
+    <p class="hint">Mantenha esta página aberta. Compartilhe seu ID somente com o aparelho que você deseja conectar.</p>
+  </section>
+
+  <section class="card">
+    <label for="remote-id">ID do outro celular</label>
+    <div class="line">
+      <input id="remote-id" type="text" placeholder="Cole aqui o ID recebido" autocomplete="off">
+    </div>
+    <button class="primary" id="call-btn" type="button">Conectar câmera e áudio</button>
+    <button class="danger" id="hangup-btn" type="button" disabled>Encerrar conexão</button>
+  </section>
+
+  <section class="card" id="incoming" aria-live="polite">
+    <label id="incoming-label">Solicitação de conexão recebida</label>
+    <div class="line">
+      <button class="accept" id="accept-btn" type="button">Aceitar</button>
+      <button class="reject" id="reject-btn" type="button">Recusar</button>
+    </div>
+    <p class="hint">Ao aceitar, sua câmera e seu microfone serão enviados para o outro aparelho.</p>
+  </section>
+
+  <section class="videos">
+    <div class="video-wrap">
+      <span class="tag">Outro celular</span>
+      <video id="remote-video" autoplay playsinline></video>
+    </div>
+    <div class="video-wrap">
+      <span class="tag">Sua câmera</span>
+      <video id="local-video" autoplay playsinline muted></video>
+    </div>
+  </section>
+
+  <p class="foot">
+    Requisitos: abra pelo endereço HTTPS do GitHub Pages (ou localhost), permita câmera e microfone
+    nos dois aparelhos e mantenha ambos conectados à internet. A conexão é ponto a ponto quando a
+    rede permite; algumas redes, operadoras ou firewalls podem impedir a chamada.
+  </p>
+
+<script>
+(() => {
+  "use strict";
+
+  const $ = (id) => document.getElementById(id);
+  const statusEl = $("status");
+  const myIdInput = $("my-id");
+  const remoteIdInput = $("remote-id");
+  const localVideo = $("local-video");
+  const remoteVideo = $("remote-video");
+  const callBtn = $("call-btn");
+  const hangupBtn = $("hangup-btn");
+  const incomingBox = $("incoming");
+
+  let peer = null;
+  let localStream = null;
+  let currentCall = null;
+  let pendingCall = null;
+  let useFrontCamera = true;
+  let startingMedia = null;
+
+  function setStatus(message, type = "normal") {
+    statusEl.textContent = message;
+    statusEl.style.color = type === "error" ? "#ff7777" : type === "success" ? "#00e676" : "#ddd";
+  }
+
+  function friendlyMediaError(error) {
+    const name = error && error.name;
+    if (name === "NotAllowedError" || name === "PermissionDeniedError")
+      return "Acesso negado. Permita câmera e microfone nas configurações do navegador.";
+    if (name === "NotFoundError" || name === "DevicesNotFoundError")
+      return "Não foi encontrada uma câmera ou um microfone disponível.";
+    if (name === "NotReadableError" || name === "TrackStartError")
+      return "A câmera ou o microfone já está sendo usado por outro aplicativo.";
+    if (name === "OverconstrainedError")
+      return "A câmera solicitada não está disponível. Tente alternar a câmera.";
+    return "Não foi possível acessar câmera/microfone: " + (error?.message || name || "erro desconhecido");
+  }
+
+  async function startMedia() {
+    if (!navigator.mediaDevices?.getUserMedia) {
+      throw new Error("Este navegador não liberou câmera/microfone. Use HTTPS no GitHub Pages e um navegador atualizado.");
+    }
+    if (startingMedia) return startingMedia;
+
+    startingMedia = (async () => {
+      const oldStream = localStream;
+      let newStream;
+      try {
+        newStream = await navigator.mediaDevices.getUserMedia({
+          video: { facingMode: useFrontCamera ? "user" : "environment" },
+          audio: { echoCancellation: true, noiseSuppression: true }
+        });
+      } catch (error) {
+        throw new Error(friendlyMediaError(error));
+      }
+
+      localStream = newStream;
+      localVideo.srcObject = newStream;
+      localVideo.play().catch(() => {});
+
+      // Troca as faixas da chamada ativa sem derrubar a conexão.
+      if (currentCall?.peerConnection) {
+        const senders = currentCall.peerConnection.getSenders();
+        for (const track of newStream.getTracks()) {
+          const sender = senders.find(s => s.track?.kind === track.kind);
+          if (sender) await sender.replaceTrack(track).catch(err => console.warn("replaceTrack:", err));
+        }
+      }
+      if (oldStream) oldStream.getTracks().forEach(track => track.stop());
+      return newStream;
+    })();
+
+    try { return await startingMedia; }
+    finally { startingMedia = null; }
+  }
+
+  function setupCall(call) {
+    if (currentCall && currentCall !== call) currentCall.close();
+    currentCall = call;
+    hangupBtn.disabled = false;
+    callBtn.disabled = true;
+
+    call.on("stream", (stream) => {
+      remoteVideo.srcObject = stream;
+      remoteVideo.play().catch(() => setStatus("Conectado. Toque no vídeo para iniciar o áudio, se necessário.", "success"));
+      setStatus("Conectado! Câmera e áudio ativos.", "success");
+    });
+    call.on("close", () => finishCall("A conexão foi encerrada."));
+    call.on("error", (error) => {
+      console.error("Erro na chamada:", error);
+      finishCall("Erro na chamada: " + (error?.message || "falha na conexão"), true);
+    });
+  }
+
+  function finishCall(message = "Conexão encerrada.", isError = false) {
+    if (currentCall) {
+      const old = currentCall;
+      currentCall = null;
+      try { old.close(); } catch (_) {}
+    }
+    if (pendingCall) {
+      try { pendingCall.close(); } catch (_) {}
+      pendingCall = null;
+    }
+    incomingBox.style.display = "none";
+    remoteVideo.srcObject = null;
+    hangupBtn.disabled = true;
+    callBtn.disabled = false;
+    setStatus(message, isError ? "error" : "normal");
+  }
+
+  async function initialize() {
+    if (!window.Peer) {
+      setStatus("Não foi possível carregar o PeerJS. Verifique a internet ou tente novamente.", "error");
+      return;
+    }
+    if (!window.isSecureContext) {
+      setStatus("Atenção: abra este site por HTTPS (GitHub Pages) para usar câmera e microfone.", "error");
+    }
+
+    // Inicia mídia e PeerJS independentemente; chamadas só são liberadas quando ambos estiverem prontos.
+    try {
+      await startMedia();
+      setStatus("Câmera e microfone liberados. Gerando seu ID...");
+    } catch (error) {
+      setStatus(error.message, "error");
+    }
+
+    peer = new Peer(undefined, {
+      debug: 1,
+      config: {
+        iceServers: [
+          { urls: "stun:stun.l.google.com:19302" },
+          { urls: "stun:stun1.l.google.com:19302" }
+        ]
+      }
+    });
+
+    peer.on("open", (id) => {
+      myIdInput.value = id;
+      if (localStream) setStatus("Pronto! Compartilhe seu ID com o outro aparelho.", "success");
+      else setStatus("ID criado. Toque em permitir/iniciar mídia e autorize câmera e microfone.", "normal");
+    });
+
+    peer.on("call", async (call) => {
+      if (currentCall || pendingCall) {
+        call.close();
+        return;
+      }
+      pendingCall = call;
+      $("incoming-label").textContent = "O aparelho " + call.peer + " quer acessar sua câmera e seu microfone.";
+      incomingBox.style.display = "block";
+      setStatus("Solicitação recebida. Aceite ou recuse.");
+    });
+
+    peer.on("disconnected", () => setStatus("Conexão com o servidor de sinalização perdida. Tentando reconectar...", "error"));
+    peer.on("close", () => setStatus("Sessão PeerJS encerrada. Recarregue a página.", "error"));
+    peer.on("error", (error) => {
+      console.error("PeerJS:", error);
+      const messages = {
+        "peer-unavailable": "Esse ID não está online ou não foi encontrado.",
+        "network": "Falha de rede ao conectar ao serviço de sinalização.",
+        "server-error": "O servidor de sinalização apresentou um erro.",
+        "socket-error": "Não foi possível manter a conexão com o servidor.",
+        "unavailable-id": "Não foi possível reservar um ID. Recarregue a página."
+      };
+      setStatus(messages[error.type] || ("Erro PeerJS: " + (error.message || error.type)), "error");
+    });
+  }
+
+  callBtn.addEventListener("click", async () => {
+    const remoteId = remoteIdInput.value.trim();
+    if (!remoteId) return setStatus("Digite o ID do outro celular.", "error");
+    if (!peer || peer.destroyed) return setStatus("O serviço de conexão ainda não está pronto. Recarregue a página.", "error");
+    try {
+      const stream = await startMedia();
+      setStatus("Chamando o outro aparelho...");
+      const call = peer.call(remoteId, stream);
+      if (!call) throw new Error("Não foi possível iniciar a chamada. Confira o ID.");
+      setupCall(call);
+    } catch (error) {
+      setStatus(error.message || "Falha ao iniciar a chamada.", "error");
+    }
+  });
+
+  $("accept-btn").addEventListener("click", async () => {
+    if (!pendingCall) return;
+    try {
+      const stream = await startMedia();
+      const call = pendingCall;
+      pendingCall = null;
+      incomingBox.style.display = "none";
+      call.answer(stream);
+      setupCall(call);
+      setStatus("Conexão aceita. Aguardando vídeo do outro aparelho...");
+    } catch (error) {
+      setStatus(error.message, "error");
+      if (pendingCall) pendingCall.close();
+      pendingCall = null;
+      incomingBox.style.display = "none";
+    }
+  });
+
+  $("reject-btn").addEventListener("click", () => {
+    if (pendingCall) pendingCall.close();
+    pendingCall = null;
+    incomingBox.style.display = "none";
+    setStatus("Solicitação recusada.");
+  });
+
+  hangupBtn.addEventListener("click", () => finishCall("Você encerrou a conexão."));
+  $("camera-btn").addEventListener("click", async () => {
+    useFrontCamera = !useFrontCamera;
+    try {
+      await startMedia();
+      setStatus("Câmera alternada.", "success");
+    } catch (error) {
+      useFrontCamera = !useFrontCamera;
+      setStatus(error.message, "error");
+    }
+  });
+
+  $("copy-btn").addEventListener("click", async () => {
+    if (!myIdInput.value) return setStatus("Seu ID ainda está sendo gerado.", "error");
+    try {
+      await navigator.clipboard.writeText(myIdInput.value);
+      setStatus("ID copiado. Envie-o para o outro aparelho.", "success");
+    } catch (_) {
+      myIdInput.focus();
+      myIdInput.select();
+      setStatus("Não foi possível copiar automaticamente. Selecione e copie o ID.", "error");
+    }
+  });
+
+  window.addEventListener("beforeunload", () => {
+    if (currentCall) currentCall.close();
+    if (pendingCall) pendingCall.close();
+    if (peer) peer.destroy();
+    if (localStream) localStream.getTracks().forEach(track => track.stop());
+  });
+
+  initialize();
+})();
+</script>
+</body>
+</html>
